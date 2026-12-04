@@ -50,21 +50,27 @@ export async function requireAuth(req, _res, next) {
     let borrowerId = null
 
     if (profile.role === 'agent') {
-      const { data: agentRow } = await profileReader
+      const { data: agentRow, error: agentErr } = await profileReader
         .from('agents')
         .select('id')
         .eq('profile_id', user.id)
         .eq('organization_id', profile.organization_id)
         .maybeSingle()
-      agentId = agentRow?.id || null
+      if (agentErr || !agentRow) {
+        throw new AppError('Agent account is not linked to an active agent profile', 403)
+      }
+      agentId = agentRow.id
     } else if (profile.role === 'borrower') {
-      const { data: borrowerRow } = await profileReader
+      const { data: borrowerRow, error: borrowerErr } = await profileReader
         .from('borrowers')
         .select('id')
         .eq('user_id', user.id)
         .eq('organization_id', profile.organization_id)
         .maybeSingle()
-      borrowerId = borrowerRow?.id || null
+      if (borrowerErr || !borrowerRow) {
+        throw new AppError('Borrower account is not linked to a verified borrower record', 403)
+      }
+      borrowerId = borrowerRow.id
     }
 
     req.auth = {
@@ -100,4 +106,3 @@ export function requireRole(...allowedRoles) {
     return next()
   }
 }
-

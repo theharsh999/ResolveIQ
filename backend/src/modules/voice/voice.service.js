@@ -96,31 +96,14 @@ export async function triggerVoiceAnalysis(db, auth, payload) {
 
   await assertCaseAccess(db, auth, voiceNote.case_id)
 
-  const aiProviderConfigured = Boolean(process.env.AI_PROVIDER_API_KEY)
-  if (!aiProviderConfigured) {
-    return {
-      voiceNoteId: voiceNote.id,
-      analysisStatus: voiceNote.analysis_status,
-      aiConfigured: false,
-      message: 'AI transcription/analysis provider is not configured yet. Audio metadata is safely stored.',
-    }
-  }
-
-  const { data: updated, error: updateErr } = await db
-    .from('voice_notes')
-    .update({ analysis_status: 'processing' })
-    .eq('id', voiceNote.id)
-    .eq('organization_id', auth.organizationId)
-    .select('*')
-    .single()
-
-  if (updateErr) handleDbError(updateErr, 'Failed to queue voice analysis')
-
   return {
-    voiceNoteId: updated.id,
-    analysisStatus: updated.analysis_status,
-    aiConfigured: true,
-    message: 'Voice note queued for asynchronous AI processing.',
+    voiceNoteId: voiceNote.id,
+    analysisStatus: voiceNote.analysis_status,
+    status: 'pending_implementation',
+    queued: false,
+    aiConfigured: false,
+    message:
+      'AI transcription and analysis worker is not implemented yet. Audio metadata remains stored as pending.',
   }
 }
 

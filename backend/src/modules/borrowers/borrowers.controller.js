@@ -54,3 +54,17 @@ export async function payments(req, res, next) {
   }
 }
 
+export async function invite(req, res, next) {
+  try {
+    const data = await borrowersService.createBorrowerInvitation(
+      req.db,
+      req.auth,
+      req.params.id,
+      req.body,
+    )
+    res.status(201).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+

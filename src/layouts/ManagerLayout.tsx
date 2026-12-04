@@ -14,6 +14,7 @@ import {
   CreditCard,
   FileClock,
   LayoutDashboard,
+  LogOut,
   Menu,
   Plus,
   Search,
@@ -27,8 +28,10 @@ import {
 import { ActivityList } from '@/components/common/ActivityList'
 import { RangeSelect } from '@/components/common/RangeSelect'
 import { ActionDialog } from '@/components/modals/ActionDialog'
+import { useAuth } from '@/hooks/useAuth'
 import { useRecoveryDemo } from '@/hooks/useRecoveryDemo'
 import type { RecoveryCase } from '@/types/recovery'
+import { initials } from '@/utils/format'
 import { button, field, muted, panel, primary } from '@/utils/styles'
 
 const navGroups = [
@@ -117,6 +120,11 @@ export function ManagerLayout() {
     openAction,
     exportReport,
   } = useRecoveryDemo()
+  const { user, logout } = useAuth()
+
+  const displayName = user?.profile.full_name || 'Manager'
+  const displayRole = user?.role === 'admin' ? 'Organization Admin' : 'Recovery Manager'
+  const displayInitials = initials(displayName).slice(0, 2).toUpperCase() || 'IQ'
 
   const [side, setSide] = useState(false)
   const [menu, setMenu] = useState('')
@@ -238,11 +246,11 @@ export function ManagerLayout() {
             className="mt-1 flex min-h-12 w-full items-center gap-2 border-t border-[#273345] px-2 pt-2 text-left"
           >
             <span className="grid size-8 place-items-center rounded-full bg-[#24464e] text-xs font-bold text-[#a4f0e7]">
-              AM
+              {displayInitials}
             </span>
             <span className="font-semibold">
-              Aarav Mehta
-              <span className="block font-normal text-[#b8c5d7]">Recovery Manager</span>
+              {displayName}
+              <span className="block font-normal text-[#b8c5d7]">{displayRole}</span>
             </span>
           </button>
         </div>
@@ -330,16 +338,16 @@ export function ManagerLayout() {
           <div className="relative">
             <button
               className="flex min-h-11 items-center gap-2 rounded-lg px-1 text-left"
-              aria-label="Aarav Mehta profile"
+              aria-label={`${displayName} profile`}
               aria-expanded={menu === 'profile'}
               onClick={() => setMenu(menu === 'profile' ? '' : 'profile')}
             >
               <span className="grid size-9 place-items-center rounded-full bg-[#e4f4ef] text-xs font-bold text-[#08776b]">
-                AM
+                {displayInitials}
               </span>
               <span className="hidden font-semibold md:block">
-                Aarav Mehta
-                <span className={`block font-normal ${muted}`}>Recovery Manager</span>
+                {displayName}
+                <span className={`block font-normal ${muted}`}>{displayRole}</span>
               </span>
               <ChevronDown size={14} className="hidden md:block" />
             </button>
@@ -357,6 +365,16 @@ export function ManagerLayout() {
                     {label}
                   </button>
                 ))}
+                <button
+                  className="mt-1 flex min-h-11 w-full items-center gap-2 border-t border-[#edf0f4] px-2 pt-1 text-left font-medium text-[#a32840] hover:bg-slate-50"
+                  onClick={async () => {
+                    setMenu('')
+                    await logout()
+                    navigate('/login', { replace: true })
+                  }}
+                >
+                  <LogOut size={15} /> Sign out
+                </button>
               </div>
             )}
           </div>

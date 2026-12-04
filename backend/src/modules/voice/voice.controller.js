@@ -12,7 +12,7 @@ export async function uploadUrl(req, res, next) {
 export async function analyze(req, res, next) {
   try {
     const data = await voiceService.triggerVoiceAnalysis(req.db, req.auth, req.body)
-    res.status(202).json({ success: true, data })
+    res.status(200).json({ success: true, data })
   } catch (err) {
     next(err)
   }

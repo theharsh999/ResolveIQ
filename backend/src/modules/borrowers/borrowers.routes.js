@@ -18,6 +18,12 @@ router.post(
 router.patch('/:id', validateUuidParam('id'), requireRole('admin', 'manager'), borrowersController.update)
 router.get('/:id/cases', validateUuidParam('id'), borrowersController.cases)
 router.get('/:id/payments', validateUuidParam('id'), borrowersController.payments)
+router.post(
+  '/:id/invite',
+  validateUuidParam('id'),
+  requireRole('admin', 'manager'),
+  borrowersController.invite,
+)
 
 export default router
 

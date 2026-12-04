@@ -1,4 +1,6 @@
+import crypto from 'node:crypto'
 import { AppError } from '../../middleware/errorHandler.js'
+import { hashInvitationCode } from '../auth/auth.service.js'
 import { assertEnum } from '../../middleware/validate.js'
 import { handleDbError } from '../../services/dbService.js'
 import { recordAuditLog } from '../../utils/audit.js'
@@ -227,5 +229,49 @@ export async function getBorrowerPayments(db, auth, borrowerId) {
 
   if (error) handleDbError(error, 'Failed to load borrower payments')
   return data || []
+}
+
+export async function createBorrowerInvitation(db, auth, borrowerId, { expiresInHours = 72 } = {}) {
+  const borrower = await assertBorrowerAccess(db, auth, borrowerId)
+  if (borrower.user_id) {
+    throw new AppError('Borrower is already linked to a user account', 409)
+  }
+
+  const hours = Math.min(168, Math.max(1, Number(expiresInHours) || 72))
+  const invitationCode = crypto.randomBytes(12).toString('hex').toUpperCase()
+  const codeHash = hashInvitationCode(invitationCode)
+  const expiresAt = new Date(Date.now() + hours * 3600_000).toISOString()
+
+  const { data, error } = await db
+    .from('borrower_invitations')
+    .insert({
+      organization_id: auth.organizationId,
+      borrower_id: borrowerId,
+      code_hash: codeHash,
+      expires_at: expiresAt,
+      created_by: auth.userId,
+    })
+    .select('id, borrower_id, expires_at, created_at')
+    .single()
+
+  if (error) handleDbError(error, 'Failed to create borrower invitation')
+
+  await recordAuditLog({
+    dbClient: db,
+    organizationId: auth.organizationId,
+    actorId: auth.userId,
+    actorRole: auth.role,
+    action: 'BORROWER_INVITATION_CREATED',
+    entityType: 'borrower_invitation',
+    entityId: data.id,
+    newValues: { borrower_id: borrowerId, expires_at: expiresAt },
+  })
+
+  return {
+    invitationId: data.id,
+    borrowerId,
+    invitationCode,
+    expiresAt,
+  }
 }
 

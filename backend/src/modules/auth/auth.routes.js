@@ -8,7 +8,12 @@ const router = Router()
 const authLimiter = createRateLimiter({ windowMs: 60_000, max: 20, message: 'Too many auth attempts' })
 
 router.post('/login', authLimiter, requireBodyFields(['email', 'password']), authController.login)
-router.post('/register', authLimiter, requireBodyFields(['email', 'password', 'fullName']), authController.register)
+router.post(
+  '/register',
+  authLimiter,
+  requireBodyFields(['email', 'password', 'fullName', 'invitationCode']),
+  authController.register,
+)
 router.post('/logout', requireAuth, authController.logout)
 router.get('/me', requireAuth, authController.me)
 router.post(

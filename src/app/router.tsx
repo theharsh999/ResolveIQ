@@ -1,8 +1,13 @@
+import { Activity } from 'lucide-react'
 import { createBrowserRouter, Navigate } from 'react-router-dom'
+import { ProtectedRoute } from '@/components/auth/ProtectedRoute'
+import { getHomeRouteForRole, useAuth } from '@/hooks/useAuth'
 import { AgentLayout } from '@/layouts/AgentLayout'
 import { BorrowerLayout } from '@/layouts/BorrowerLayout'
 import { ManagerLayout } from '@/layouts/ManagerLayout'
 import { AgentComingSoon } from '@/pages/agent/AgentComingSoon'
+import { Login } from '@/pages/auth/Login'
+import { Unauthorized } from '@/pages/auth/Unauthorized'
 import { BorrowerComingSoon } from '@/pages/borrower/BorrowerComingSoon'
 import { AgentAllocation } from '@/pages/manager/AgentAllocation'
 import { AIInsights } from '@/pages/manager/AIInsights'
@@ -19,14 +24,44 @@ import { SentimentAnalysis } from '@/pages/manager/SentimentAnalysis'
 import { Settings } from '@/pages/manager/Settings'
 import { VoiceIntelligence } from '@/pages/manager/VoiceIntelligence'
 
+function RoleRedirect() {
+  const { loading, isAuthenticated, user } = useAuth()
+  if (loading) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[#f7f9fc] p-6">
+        <div className="flex items-center gap-3 rounded-xl border border-[#e3e8ef] bg-white px-6 py-5 shadow-[0_2px_4px_#17203306]">
+          <span className="grid size-9 animate-pulse place-items-center rounded-lg bg-[#0d9488] text-[#071e23]">
+            <Activity size={20} strokeWidth={2.5} />
+          </span>
+          <p className="font-semibold text-[#172033]">Restoring session...</p>
+        </div>
+      </div>
+    )
+  }
+  if (!isAuthenticated || !user) return <Navigate to="/login" replace />
+  return <Navigate to={getHomeRouteForRole(user.role)} replace />
+}
+
 export const router = createBrowserRouter([
   {
     path: '/',
-    element: <Navigate to="/manager/overview" replace />,
+    element: <RoleRedirect />,
+  },
+  {
+    path: '/login',
+    element: <Login />,
+  },
+  {
+    path: '/unauthorized',
+    element: <Unauthorized />,
   },
   {
     path: '/manager',
-    element: <ManagerLayout />,
+    element: (
+      <ProtectedRoute allowedRoles={['admin', 'manager']}>
+        <ManagerLayout />
+      </ProtectedRoute>
+    ),
     children: [
       { index: true, element: <Navigate to="/manager/overview" replace /> },
       { path: 'overview', element: <Overview /> },
@@ -47,7 +82,11 @@ export const router = createBrowserRouter([
   },
   {
     path: '/agent',
-    element: <AgentLayout />,
+    element: (
+      <ProtectedRoute allowedRoles={['agent']}>
+        <AgentLayout />
+      </ProtectedRoute>
+    ),
     children: [
       { index: true, element: <AgentComingSoon /> },
       { path: '*', element: <AgentComingSoon /> },
@@ -55,7 +94,11 @@ export const router = createBrowserRouter([
   },
   {
     path: '/borrower',
-    element: <BorrowerLayout />,
+    element: (
+      <ProtectedRoute allowedRoles={['borrower']}>
+        <BorrowerLayout />
+      </ProtectedRoute>
+    ),
     children: [
       { index: true, element: <BorrowerComingSoon /> },
       { path: '*', element: <BorrowerComingSoon /> },
@@ -63,7 +106,6 @@ export const router = createBrowserRouter([
   },
   {
     path: '*',
-    element: <Navigate to="/manager/overview" replace />,
+    element: <RoleRedirect />,
   },
 ])
-

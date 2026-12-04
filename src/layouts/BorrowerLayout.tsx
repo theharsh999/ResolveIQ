@@ -1,8 +1,12 @@
-import { Link, Outlet } from 'react-router-dom'
-import { Activity, ArrowLeft } from 'lucide-react'
+import { Outlet, useNavigate } from 'react-router-dom'
+import { Activity, LogOut } from 'lucide-react'
+import { useAuth } from '@/hooks/useAuth'
 import { button } from '@/utils/styles'
 
 export function BorrowerLayout() {
+  const navigate = useNavigate()
+  const { user, logout } = useAuth()
+
   return (
     <div className="min-h-screen bg-[#f7f9fc]">
       <header className="flex min-h-[66px] items-center justify-between border-b border-[#e3e8ef] bg-white px-4 sm:px-6">
@@ -12,12 +16,20 @@ export function BorrowerLayout() {
           </span>
           <div>
             <strong className="block text-base tracking-tight">ResolveIQ Borrower Portal</strong>
-            <span className="text-xs text-[#546277]">Self-Service Resolution (Preview)</span>
+            <span className="text-xs text-[#546277]">
+              {user?.profile.full_name || 'Borrower'} · Self-Service Resolution
+            </span>
           </div>
         </div>
-        <Link to="/manager/overview" className={button}>
-          <ArrowLeft size={16} /> Manager Dashboard
-        </Link>
+        <button
+          className={button}
+          onClick={async () => {
+            await logout()
+            navigate('/login', { replace: true })
+          }}
+        >
+          <LogOut size={16} /> Sign out
+        </button>
       </header>
       <main className="mx-auto max-w-3xl p-4 sm:p-6">
         <Outlet />
@@ -25,4 +37,3 @@ export function BorrowerLayout() {
     </div>
   )
 }
-

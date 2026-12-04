@@ -1,6 +1,6 @@
 import { handleDbError } from '../../services/dbService.js'
 
-function parseDateRange(query = {}) {
+export function parseDateRange(query = {}) {
   const rangeMap = { '7d': 7, '30d': 30, '90d': 90 }
   const days = rangeMap[query.range] || Number.parseInt(query.days, 10) || 30
   const to = query.to ? new Date(query.to) : new Date()
@@ -8,16 +8,26 @@ function parseDateRange(query = {}) {
   return { days, from: from.toISOString(), to: to.toISOString() }
 }
 
+function isWithinRange(isoTimestamp, fromMs, toMs) {
+  if (!isoTimestamp) return false
+  const ms = new Date(isoTimestamp).getTime()
+  return Number.isFinite(ms) && ms >= fromMs && ms <= toMs
+}
+
 export async function getOverview(db, orgId, query) {
   const { from, to } = parseDateRange(query)
+  const fromMs = new Date(from).getTime()
+  const toMs = new Date(to).getTime()
+  const fromDate = from.slice(0, 10)
+  const toDate = to.slice(0, 10)
 
   const [casesRes, paymentsRes, ptpRes, agentsRes] = await Promise.all([
     db
       .from('recovery_cases')
-      .select('id, outstanding_amount, due_amount, overdue_days, case_status, priority, risk_score, case_created_at')
-      .eq('organization_id', orgId)
-      .gte('case_created_at', from)
-      .lte('case_created_at', to),
+      .select(
+        'id, outstanding_amount, due_amount, overdue_days, case_status, priority, risk_score, case_created_at, updated_at',
+      )
+      .eq('organization_id', orgId),
     db
       .from('payments')
       .select('id, amount, payment_status, verified_by_gateway, paid_at, created_at')
@@ -26,8 +36,10 @@ export async function getOverview(db, orgId, query) {
       .eq('verified_by_gateway', true),
     db
       .from('promise_to_pay')
-      .select('id, status')
-      .eq('organization_id', orgId),
+      .select('id, status, promised_date')
+      .eq('organization_id', orgId)
+      .gte('promised_date', fromDate)
+      .lte('promised_date', toDate),
     db
       .from('agents')
       .select('id, employee_code, availability_status, current_workload, max_active_cases')
@@ -41,30 +53,56 @@ export async function getOverview(db, orgId, query) {
 
   const cases = casesRes.data || []
   const confirmedPayments = paymentsRes.data || []
-  const promises = ptpRes.data || []
+  const periodPromises = ptpRes.data || []
   const agents = agentsRes.data || []
 
-  const totalOutstanding = cases.reduce((sum, c) => sum + Number(c.outstanding_amount || 0), 0)
-  const amountRecovered = confirmedPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+  // Current active portfolio snapshot (independent of period creation filter)
   const activeCases = cases.filter((c) => !['resolved', 'closed'].includes(c.case_status))
+  const currentOutstanding = activeCases.reduce(
+    (sum, c) => sum + Number(c.outstanding_amount || 0),
+    0,
+  )
   const overdueCases = activeCases.filter((c) => c.overdue_days > 0)
   const highRiskCount = activeCases.filter((c) => ['high', 'critical'].includes(c.priority)).length
-  const totalBase = totalOutstanding + amountRecovered
-  const recoveryRate = totalBase > 0 ? Number(((amountRecovered / totalBase) * 100).toFixed(1)) : 0
 
-  const fulfilledPromises = promises.filter((p) => p.status === 'fulfilled').length
+  // Period-bounded metrics (strictly within [from, to])
+  const paymentsInPeriod = confirmedPayments.filter((p) =>
+    isWithinRange(p.paid_at || p.created_at, fromMs, toMs),
+  )
+  const paymentsCollectedInPeriod = paymentsInPeriod.reduce(
+    (sum, p) => sum + Number(p.amount || 0),
+    0,
+  )
+  const casesOpenedInPeriod = cases.filter((c) =>
+    isWithinRange(c.case_created_at, fromMs, toMs),
+  ).length
+  const casesResolvedInPeriod = cases.filter(
+    (c) =>
+      ['resolved', 'closed'].includes(c.case_status) &&
+      isWithinRange(c.updated_at, fromMs, toMs),
+  ).length
+
+  const periodBase = currentOutstanding + paymentsCollectedInPeriod
+  const periodCollectionRate =
+    periodBase > 0 ? Number(((paymentsCollectedInPeriod / periodBase) * 100).toFixed(1)) : 0
+
+  const fulfilledPromises = periodPromises.filter((p) => p.status === 'fulfilled').length
   const promiseFulfilmentRate =
-    promises.length > 0 ? Number(((fulfilledPromises / promises.length) * 100).toFixed(1)) : 0
+    periodPromises.length > 0
+      ? Number(((fulfilledPromises / periodPromises.length) * 100).toFixed(1))
+      : 0
 
   return {
     range: { from, to },
     kpis: {
-      totalOutstanding,
-      amountRecovered,
+      currentOutstanding,
+      paymentsCollectedInPeriod,
+      casesOpenedInPeriod,
+      casesResolvedInPeriod,
       activeCasesCount: activeCases.length,
       overdueCasesCount: overdueCases.length,
       highRiskBorrowersCount: highRiskCount,
-      recoveryRate,
+      periodCollectionRate,
       promiseFulfilmentRate,
     },
     agentWorkloads: agents,
@@ -73,6 +111,8 @@ export async function getOverview(db, orgId, query) {
 
 export async function getRecoveryPerformance(db, orgId, query) {
   const { days, from, to } = parseDateRange(query)
+  const fromMs = new Date(from).getTime()
+  const toMs = new Date(to).getTime()
 
   const [casesRes, paymentsRes] = await Promise.all([
     db
@@ -86,9 +126,7 @@ export async function getRecoveryPerformance(db, orgId, query) {
       .select('amount, paid_at, created_at')
       .eq('organization_id', orgId)
       .eq('payment_status', 'confirmed')
-      .eq('verified_by_gateway', true)
-      .gte('created_at', from)
-      .lte('created_at', to),
+      .eq('verified_by_gateway', true),
   ])
 
   if (casesRes.error) handleDbError(casesRes.error, 'Failed to load performance cases')
@@ -103,14 +141,16 @@ export async function getRecoveryPerformance(db, orgId, query) {
   }
 
   for (const row of paymentsRes.data || []) {
-    const key = String(row.paid_at || row.created_at).slice(0, 10)
+    const paymentTimestamp = row.paid_at || row.created_at
+    if (!isWithinRange(paymentTimestamp, fromMs, toMs)) continue
+    const key = String(paymentTimestamp).slice(0, 10)
     const entry = buckets.get(key) || { date: key, outstanding: 0, recovered: 0 }
     entry.recovered += Number(row.amount || 0)
     buckets.set(key, entry)
   }
 
   const series = [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date))
-  return { days, series }
+  return { days, range: { from, to }, series }
 }
 
 export async function getRiskDistribution(db, orgId) {
@@ -225,4 +265,3 @@ export async function getAnalytics(db, orgId, query) {
 
   return { overview, performance, riskDistribution, pipeline }
 }
-
