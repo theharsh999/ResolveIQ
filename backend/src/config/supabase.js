@@ -73,7 +73,7 @@ export async function checkDatabaseConnectivity() {
   }
 
   try {
-    const { error } = await client
+    const { error, status } = await client
       .from('organizations')
       .select('id', { count: 'exact', head: true })
 
@@ -91,6 +91,8 @@ export async function checkDatabaseConnectivity() {
       }
 
       if (
+        status === 401 ||
+        status === 403 ||
         code === '42501' ||
         code === 'PGRST301' ||
         messageLower.includes('permission denied') ||

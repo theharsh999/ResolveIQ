@@ -18,6 +18,15 @@ export async function getById(req, res, next) {
   }
 }
 
+export async function getDetails(req, res, next) {
+  try {
+    const data = await borrowersService.getBorrowerDetails(req.db, req.auth, req.params.id)
+    res.status(200).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+
 export async function create(req, res, next) {
   try {
     const data = await borrowersService.createBorrower(req.db, req.auth, req.body)
@@ -63,6 +72,33 @@ export async function invite(req, res, next) {
       req.body,
     )
     res.status(201).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function myDashboard(req, res, next) {
+  try {
+    const data = await borrowersService.getBorrowerDashboard(req.db, req.auth)
+    res.status(200).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function myNotifications(req, res, next) {
+  try {
+    const data = await borrowersService.getBorrowerNotifications(req.db, req.auth)
+    res.status(200).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function updateMyProfile(req, res, next) {
+  try {
+    const data = await borrowersService.updateMyBorrowerProfile(req.db, req.auth, req.body)
+    res.status(200).json({ success: true, data })
   } catch (err) {
     next(err)
   }

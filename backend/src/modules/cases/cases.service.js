@@ -3,6 +3,7 @@ import { assertEnum } from '../../middleware/validate.js'
 import { handleDbError } from '../../services/dbService.js'
 import { recordAuditLog } from '../../utils/audit.js'
 import { paginatedResponse, parsePagination } from '../../utils/pagination.js'
+import { formatBorrowerForRole } from '../borrowers/borrowers.service.js'
 
 const CASE_STATUSES = [
   'new',
@@ -17,6 +18,35 @@ const CASE_STATUSES = [
 ]
 const PRIORITIES = ['low', 'medium', 'high', 'critical']
 const CHANNELS = ['digital', 'field', 'hybrid']
+const SORT_FIELDS = ['created_at', 'outstanding_amount', 'overdue_days', 'risk_score', 'next_followup_at']
+const SORT_ORDERS = ['asc', 'desc']
+const FOLLOWUP_FILTERS = ['overdue', 'today', 'upcoming', 'unscheduled']
+const PROTECTED_CASE_CREATE_FIELDS = [
+  'id',
+  'organization_id',
+  'assigned_agent_id',
+  'case_status',
+  'case_created_at',
+  'last_action_at',
+  'created_at',
+  'updated_at',
+]
+const PROTECTED_CASE_UPDATE_FIELDS = [
+  'id',
+  'organization_id',
+  'assigned_agent_id',
+  'borrower_id',
+  'case_reference',
+  'loan_account_number',
+  'outstanding_amount',
+  'due_amount',
+  'overdue_days',
+  'risk_score',
+  'case_created_at',
+  'last_action_at',
+  'created_at',
+  'updated_at',
+]
 
 const ALLOWED_TRANSITIONS = {
   new: ['assigned', 'contacted', 'follow_up', 'disputed', 'closed'],
@@ -28,6 +58,25 @@ const ALLOWED_TRANSITIONS = {
   disputed: ['follow_up', 'escalated', 'resolved', 'closed'],
   resolved: ['closed'],
   closed: [],
+}
+
+export function formatCaseForRole(caseRow, role) {
+  if (!caseRow || role !== 'borrower') return caseRow
+  return {
+    id: caseRow.id,
+    case_reference: caseRow.case_reference,
+    loan_account_number: caseRow.loan_account_number,
+    borrower_id: caseRow.borrower_id,
+    outstanding_amount: caseRow.outstanding_amount,
+    due_amount: caseRow.due_amount,
+    overdue_days: caseRow.overdue_days,
+    case_status: caseRow.case_status,
+    case_created_at: caseRow.case_created_at,
+    next_followup_at: caseRow.next_followup_at,
+    created_at: caseRow.created_at,
+    updated_at: caseRow.updated_at,
+    ...(caseRow.borrowers ? { borrowers: caseRow.borrowers } : {}),
+  }
 }
 
 export async function assertCaseAccess(db, auth, caseId) {
@@ -55,11 +104,25 @@ export async function assertCaseAccess(db, auth, caseId) {
 export async function listCases(db, auth, query) {
   const pagination = parsePagination(query)
 
+  const sortBy = query.sortBy || 'created_at'
+  const sortOrder = query.sortOrder || 'desc'
+  assertEnum(sortBy, SORT_FIELDS, 'sortBy')
+  assertEnum(sortOrder, SORT_ORDERS, 'sortOrder')
+  assertEnum(query.priority, PRIORITIES, 'priority')
+  assertEnum(query.status, CASE_STATUSES, 'status')
+  assertEnum(query.channel, CHANNELS, 'channel')
+  assertEnum(query.followup, FOLLOWUP_FILTERS, 'followup')
+
+  const selectClause =
+    auth.role === 'borrower'
+      ? '*, borrowers!fk_cases_org_borrower(id, external_borrower_ref, full_name, city, state, preferred_language)'
+      : '*, borrowers!fk_cases_org_borrower(id, external_borrower_ref, full_name, city, state, preferred_language), agents!fk_cases_org_agent(id, employee_code, availability_status, profiles(full_name))'
+
   let builder = db
     .from('recovery_cases')
-    .select('*, borrowers(id, full_name, city, state, preferred_language)', { count: 'exact' })
+    .select(selectClause, { count: 'exact' })
     .eq('organization_id', auth.organizationId)
-    .order('created_at', { ascending: false })
+    .order(sortBy, { ascending: sortOrder === 'asc' })
     .range(pagination.offset, pagination.offset + pagination.limit - 1)
 
   if (auth.role === 'agent') {
@@ -72,31 +135,247 @@ export async function listCases(db, auth, query) {
 
   if (query.priority) builder = builder.eq('priority', query.priority)
   if (query.status) builder = builder.eq('case_status', query.status)
+  if (query.channel) builder = builder.eq('recovery_channel', query.channel)
   if (query.assignedAgentId && ['admin', 'manager'].includes(auth.role)) {
-    builder = builder.eq('assigned_agent_id', query.assignedAgentId)
+    if (query.assignedAgentId === 'unassigned') {
+      builder = builder.is('assigned_agent_id', null)
+    } else {
+      builder = builder.eq('assigned_agent_id', query.assignedAgentId)
+    }
   }
-  if (query.minOverdueDays !== undefined) {
+  if (query.minOverdueDays !== undefined && query.minOverdueDays !== '') {
     builder = builder.gte('overdue_days', Number.parseInt(query.minOverdueDays, 10) || 0)
   }
-  if (query.maxOverdueDays !== undefined) {
+  if (query.maxOverdueDays !== undefined && query.maxOverdueDays !== '') {
     builder = builder.lte('overdue_days', Number.parseInt(query.maxOverdueDays, 10) || 0)
   }
-  if (query.search) {
-    const term = query.search.trim()
-    builder = builder.or(`case_reference.ilike.%${term}%,loan_account_number.ilike.%${term}%`)
+  if (query.minRiskScore !== undefined && query.minRiskScore !== '') {
+    const minRisk = Number.parseInt(query.minRiskScore, 10)
+    if (!Number.isInteger(minRisk) || minRisk < 0 || minRisk > 100) {
+      throw new AppError('minRiskScore must be an integer between 0 and 100', 400)
+    }
+    builder = builder.gte('risk_score', minRisk)
+  }
+  if (query.maxRiskScore !== undefined && query.maxRiskScore !== '') {
+    const maxRisk = Number.parseInt(query.maxRiskScore, 10)
+    if (!Number.isInteger(maxRisk) || maxRisk < 0 || maxRisk > 100) {
+      throw new AppError('maxRiskScore must be an integer between 0 and 100', 400)
+    }
+    builder = builder.lte('risk_score', maxRisk)
+  }
+  if (query.followup) {
+    const now = new Date()
+    const nowIso = now.toISOString()
+    if (query.followup === 'overdue') {
+      builder = builder.lt('next_followup_at', nowIso)
+    } else if (query.followup === 'today') {
+      const start = new Date(now)
+      start.setHours(0, 0, 0, 0)
+      const end = new Date(now)
+      end.setHours(23, 59, 59, 999)
+      builder = builder.gte('next_followup_at', start.toISOString()).lte('next_followup_at', end.toISOString())
+    } else if (query.followup === 'upcoming') {
+      builder = builder.gt('next_followup_at', nowIso)
+    } else if (query.followup === 'unscheduled') {
+      builder = builder.is('next_followup_at', null)
+    }
+  }
+
+  const term = (query.search || '').trim().replace(/[(),]/g, '')
+  if (term) {
+    let borrowerLookup = db
+      .from('borrowers')
+      .select('id')
+      .eq('organization_id', auth.organizationId)
+      .ilike('full_name', `%${term}%`)
+    if (auth.role === 'borrower') {
+      borrowerLookup = borrowerLookup.eq('id', auth.borrowerId)
+    }
+    const { data: matchingBorrowers, error: borrowerErr } = await borrowerLookup
+    if (borrowerErr) handleDbError(borrowerErr, 'Failed to search matching borrowers')
+
+    const matchingBorrowerIds = (matchingBorrowers || []).map((b) => b.id)
+    if (matchingBorrowerIds.length > 0) {
+      builder = builder.or(
+        `case_reference.ilike.%${term}%,loan_account_number.ilike.%${term}%,borrower_id.in.(${matchingBorrowerIds.join(',')})`,
+      )
+    } else {
+      builder = builder.or(`case_reference.ilike.%${term}%,loan_account_number.ilike.%${term}%`)
+    }
   }
 
   const { data, error, count } = await builder
   if (error) handleDbError(error, 'Failed to list recovery cases')
 
-  return paginatedResponse(data || [], count ?? (data?.length || 0), pagination)
+  const rows = (data || []).map((row) => formatCaseForRole(row, auth.role))
+  return paginatedResponse(rows, count ?? rows.length, pagination)
 }
 
 export async function getCaseById(db, auth, caseId) {
-  return assertCaseAccess(db, auth, caseId)
+  const row = await assertCaseAccess(db, auth, caseId)
+  return formatCaseForRole(row, auth.role)
+}
+
+export async function getCaseDetails(db, auth, caseId) {
+  const caseRow = await assertCaseAccess(db, auth, caseId)
+
+  let assignmentsQuery = null
+  if (auth.role !== 'borrower') {
+    assignmentsQuery = db
+      .from('case_assignments')
+      .select('*, agents!fk_assignments_org_agent(id, employee_code, profiles(full_name))')
+      .eq('case_id', caseId)
+      .eq('organization_id', auth.organizationId)
+      .order('assigned_at', { ascending: false })
+    if (auth.role === 'agent') {
+      assignmentsQuery = assignmentsQuery.eq('agent_id', auth.agentId)
+    }
+  }
+
+  let complianceQuery = null
+  if (auth.role !== 'borrower') {
+    complianceQuery = db
+      .from('compliance_alerts')
+      .select('*')
+      .eq('case_id', caseId)
+      .eq('organization_id', auth.organizationId)
+      .order('created_at', { ascending: false })
+    if (auth.role === 'agent') {
+      complianceQuery = complianceQuery.eq('agent_id', auth.agentId)
+    }
+  }
+
+  const [
+    borrowerRes,
+    agentRes,
+    interactionsRes,
+    promisesRes,
+    paymentsRes,
+    grievancesRes,
+    complianceRes,
+    assignmentsRes,
+  ] = await Promise.all([
+    db
+      .from('borrowers')
+      .select('*')
+      .eq('id', caseRow.borrower_id)
+      .eq('organization_id', auth.organizationId)
+      .single(),
+    caseRow.assigned_agent_id && auth.role !== 'borrower'
+      ? db
+          .from('agents')
+          .select('id, employee_code, availability_status, current_workload, max_active_cases, profiles(full_name, email, phone)')
+          .eq('id', caseRow.assigned_agent_id)
+          .eq('organization_id', auth.organizationId)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    auth.role !== 'borrower'
+      ? db
+          .from('case_interactions')
+          .select('*')
+          .eq('case_id', caseId)
+          .eq('organization_id', auth.organizationId)
+          .order('interaction_at', { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
+    db
+      .from('promise_to_pay')
+      .select('*')
+      .eq('case_id', caseId)
+      .eq('organization_id', auth.organizationId)
+      .order('promised_date', { ascending: false }),
+    db
+      .from('payments')
+      .select('*')
+      .eq('case_id', caseId)
+      .eq('organization_id', auth.organizationId)
+      .order('created_at', { ascending: false }),
+    db
+      .from('grievances')
+      .select('*')
+      .eq('case_id', caseId)
+      .eq('organization_id', auth.organizationId)
+      .order('created_at', { ascending: false }),
+    complianceQuery || Promise.resolve({ data: [], error: null }),
+    assignmentsQuery || Promise.resolve({ data: [], error: null }),
+  ])
+
+  if (borrowerRes.error) handleDbError(borrowerRes.error, 'Failed to load case borrower')
+  if (agentRes.error) handleDbError(agentRes.error, 'Failed to load assigned agent')
+  if (interactionsRes.error) handleDbError(interactionsRes.error, 'Failed to load case interactions')
+  if (promisesRes.error) handleDbError(promisesRes.error, 'Failed to load case promises')
+  if (paymentsRes.error) handleDbError(paymentsRes.error, 'Failed to load case payments')
+  if (grievancesRes.error) handleDbError(grievancesRes.error, 'Failed to load case grievances')
+  if (complianceRes.error) handleDbError(complianceRes.error, 'Failed to load case compliance alerts')
+  if (assignmentsRes.error) handleDbError(assignmentsRes.error, 'Failed to load case assignment history')
+
+  const interactions = interactionsRes.data || []
+  const promises = promisesRes.data || []
+  const payments = paymentsRes.data || []
+  const grievances = grievancesRes.data || []
+  const complianceAlerts = complianceRes.data || []
+  const assignments = assignmentsRes.data || []
+
+  const timeline = [
+    ...interactions.map((x) => ({
+      eventType: 'interaction',
+      timestamp: x.interaction_at,
+      data: x,
+    })),
+    ...promises.map((x) => ({
+      eventType: 'promise_to_pay',
+      timestamp: x.created_at,
+      data: x,
+    })),
+    ...payments.map((x) => ({
+      eventType: 'payment',
+      timestamp: x.paid_at || x.created_at,
+      data: x,
+    })),
+  ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+
+  const totalConfirmedPaid = payments
+    .filter((p) => p.payment_status === 'confirmed' && p.verified_by_gateway === true)
+    .reduce((sum, p) => sum + Number(p.amount || 0), 0)
+
+  const pendingPayments = payments.filter((p) =>
+    ['initiated', 'pending_verification'].includes(p.payment_status),
+  )
+  const unconfirmedPaymentsAmount = pendingPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+
+  return {
+    caseRecord: formatCaseForRole(caseRow, auth.role),
+    borrower: formatBorrowerForRole(borrowerRes.data, auth.role),
+    assignedAgent: agentRes.data || null,
+    allowedStatusTransitions: auth.role === 'borrower' ? [] : ALLOWED_TRANSITIONS[caseRow.case_status] || [],
+    summary: {
+      totalConfirmedPaid,
+      unconfirmedPaymentsAmount,
+      pendingPaymentsCount: pendingPayments.length,
+      activePromisesCount: promises.filter((p) => p.status === 'active').length,
+      fulfilledPromisesCount: promises.filter((p) => p.status === 'fulfilled').length,
+      missedPromisesCount: promises.filter((p) => p.status === 'missed').length,
+      unresolvedGrievancesCount: grievances.filter((g) => ['open', 'investigating'].includes(g.status)).length,
+      resolvedGrievancesCount: grievances.filter((g) => ['resolved', 'rejected'].includes(g.status)).length,
+      unresolvedComplianceAlertsCount: complianceAlerts.filter((a) => ['open', 'in_review'].includes(a.status)).length,
+      resolvedComplianceAlertsCount: complianceAlerts.filter((a) => ['resolved', 'dismissed'].includes(a.status)).length,
+    },
+    timeline,
+    interactions,
+    promises,
+    payments,
+    grievances,
+    complianceAlerts,
+    assignments,
+  }
 }
 
 export async function createCase(db, auth, payload) {
+  for (const protectedField of PROTECTED_CASE_CREATE_FIELDS) {
+    if (payload[protectedField] !== undefined) {
+      throw new AppError(`Protected field ${protectedField} cannot be supplied`, 400)
+    }
+  }
+
   assertEnum(payload.priority, PRIORITIES, 'priority')
   assertEnum(payload.recovery_channel, CHANNELS, 'recovery_channel')
 
@@ -153,6 +432,12 @@ export async function updateCase(db, auth, caseId, payload) {
     throw new AppError('Forbidden: borrowers cannot modify recovery cases directly', 403)
   }
 
+  for (const protectedField of PROTECTED_CASE_UPDATE_FIELDS) {
+    if (payload[protectedField] !== undefined) {
+      throw new AppError(`Protected field ${protectedField} cannot be modified`, 400)
+    }
+  }
+
   assertEnum(payload.case_status, CASE_STATUSES, 'case_status')
   assertEnum(payload.priority, PRIORITIES, 'priority')
   assertEnum(payload.recovery_channel, CHANNELS, 'recovery_channel')
@@ -168,22 +453,35 @@ export async function updateCase(db, auth, caseId, payload) {
   }
 
   const allowedForAgent = ['case_status', 'next_followup_at', 'notes']
-  const allowedForManager = [
-    ...allowedForAgent,
-    'priority',
-    'risk_score',
-    'recovery_channel',
-    'due_amount',
-    'outstanding_amount',
-    'overdue_days',
-  ]
+  const allowedForManager = [...allowedForAgent, 'priority', 'recovery_channel']
+
+  if (auth.role === 'agent') {
+    for (const managerOnlyField of ['priority', 'recovery_channel']) {
+      if (payload[managerOnlyField] !== undefined) {
+        throw new AppError(`Forbidden: agents cannot modify ${managerOnlyField}`, 403)
+      }
+    }
+  }
+
+  if (payload.next_followup_at !== undefined && payload.next_followup_at !== null && payload.next_followup_at !== '') {
+    const parsedFollowup = new Date(payload.next_followup_at)
+    if (Number.isNaN(parsedFollowup.getTime())) {
+      throw new AppError('next_followup_at must be a valid date/time', 400)
+    }
+  }
+
   const allowedFields = auth.role === 'agent' ? allowedForAgent : allowedForManager
 
   const updates = { last_action_at: new Date().toISOString() }
   let hasFieldUpdate = false
   for (const field of allowedFields) {
     if (payload[field] !== undefined) {
-      updates[field] = payload[field]
+      updates[field] =
+        field === 'next_followup_at' && payload[field] === ''
+          ? null
+          : field === 'notes' && typeof payload[field] === 'string'
+            ? payload[field].trim() || null
+            : payload[field]
       hasFieldUpdate = true
     }
   }
@@ -221,12 +519,14 @@ export async function getCaseTimeline(db, auth, caseId) {
   await assertCaseAccess(db, auth, caseId)
 
   const [interactionsRes, promisesRes, paymentsRes] = await Promise.all([
-    db
-      .from('case_interactions')
-      .select('*')
-      .eq('case_id', caseId)
-      .eq('organization_id', auth.organizationId)
-      .order('interaction_at', { ascending: false }),
+    auth.role !== 'borrower'
+      ? db
+          .from('case_interactions')
+          .select('*')
+          .eq('case_id', caseId)
+          .eq('organization_id', auth.organizationId)
+          .order('interaction_at', { ascending: false })
+      : Promise.resolve({ data: [], error: null }),
     db
       .from('promise_to_pay')
       .select('*')
@@ -269,6 +569,10 @@ export async function getCaseTimeline(db, auth, caseId) {
 export async function getCaseInteractions(db, auth, caseId) {
   await assertCaseAccess(db, auth, caseId)
 
+  if (auth.role === 'borrower') {
+    throw new AppError('Forbidden: internal case interactions are not visible to borrowers', 403)
+  }
+
   const { data, error } = await db
     .from('case_interactions')
     .select('*')
@@ -295,6 +599,20 @@ export async function getCaseRecommendations(db, auth, caseId) {
     .order('created_at', { ascending: false })
 
   if (error) handleDbError(error, 'Failed to load AI recommendations')
+  return data || []
+}
+
+export async function getCaseVoiceNotes(db, auth, caseId) {
+  await assertCaseAccess(db, auth, caseId)
+
+  const { data, error } = await db
+    .from('voice_notes')
+    .select('*')
+    .eq('case_id', caseId)
+    .eq('organization_id', auth.organizationId)
+    .order('created_at', { ascending: false })
+
+  if (error) handleDbError(error, 'Failed to load case voice notes')
   return data || []
 }
 

@@ -495,9 +495,24 @@ export async function createStaffUser({ adminAuth, email, password, fullName, ph
 }
 
 export async function logoutSession(auth) {
+  let remoteRevoked = false
+  let warning = null
+
   if (supabaseAdmin && auth?.token) {
-    await supabaseAdmin.auth.admin.signOut(auth.token).catch(() => {})
+    try {
+      const { error: signOutError } = await supabaseAdmin.auth.admin.signOut(auth.token)
+      if (signOutError) {
+        warning = 'Remote session revocation failed; clear local session on client.'
+      } else {
+        remoteRevoked = true
+      }
+    } catch {
+      warning = 'Remote session revocation failed; clear local session on client.'
+    }
+  } else {
+    warning = 'Supabase admin client unavailable; remote session revocation was not performed.'
   }
+
   await recordAuditLog({
     organizationId: auth.organizationId,
     actorId: auth.userId,
@@ -505,7 +520,13 @@ export async function logoutSession(auth) {
     action: 'AUTH_LOGOUT',
     entityType: 'profile',
     entityId: auth.userId,
+    metadata: { remoteRevoked },
     critical: false,
   })
-  return { loggedOut: true }
+
+  return {
+    localCleared: true,
+    remoteRevoked,
+    warning,
+  }
 }

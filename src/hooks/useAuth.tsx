@@ -8,6 +8,12 @@ import {
   type ReactNode,
 } from 'react'
 import type { Session } from '@supabase/supabase-js'
+import {
+  createAuthLifecycleController,
+  type AuthStateSnapshot,
+  type LogoutResult,
+  type MinimalSession,
+} from '@/hooks/authLifecycle'
 import { isSupabaseConfigured, supabase } from '@/lib/supabase'
 import { api, setApiTokenProvider } from '@/services/api'
 import type { AuthMeData, UserRole } from '@/types/api'
@@ -20,7 +26,7 @@ interface AuthContextValue {
   isConfigured: boolean
   isAuthenticated: boolean
   login: (email: string, password: string) => Promise<AuthMeData>
-  logout: () => Promise<void>
+  logout: () => Promise<LogoutResult>
   clearAuthError: () => void
   refreshProfile: () => Promise<void>
 }
@@ -34,221 +40,120 @@ export function getHomeRouteForRole(role: UserRole): string {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null)
-  const [user, setUser] = useState<AuthMeData | null>(null)
-  const [loading, setLoading] = useState<boolean>(isSupabaseConfigured)
-  const [authError, setAuthError] = useState<string | null>(null)
-  const activeProfileFetch = useRef<Promise<{ data: AuthMeData | null; error: string | null }> | null>(null)
-  const activeRefreshRef = useRef<Promise<string | null> | null>(null)
-  const currentUserIdRef = useRef<string | null>(null)
-
-  const syncTokenProvider = useCallback(() => {
-    setApiTokenProvider(async () => {
-      if (!supabase) return null
-      const {
-        data: { session: current },
-      } = await supabase.auth.getSession()
-
-      if (!current) return null
-
-      const expiresAtMs = (current.expires_at ?? 0) * 1000
-      if (expiresAtMs && expiresAtMs - Date.now() <= 30_000) {
-        if (!activeRefreshRef.current) {
-          activeRefreshRef.current = (async () => {
-            try {
-              const { data: refreshed, error } = await supabase!.auth.refreshSession()
-              if (error || !refreshed.session) return null
-              setSession(refreshed.session)
-              return refreshed.session.access_token
-            } finally {
-              activeRefreshRef.current = null
-            }
-          })()
-        }
-        return activeRefreshRef.current
-      }
-
-      return current.access_token
-    })
-  }, [])
-
-  const fetchTrustedProfile = useCallback(async (): Promise<{
-    data: AuthMeData | null
-    error: string | null
-  }> => {
-    if (activeProfileFetch.current) {
-      return activeProfileFetch.current
-    }
-
-    const promise = (async () => {
-      try {
-        const response = await api.auth.me()
-        setUser(response.data)
-        currentUserIdRef.current = response.data.userId
-        setAuthError(null)
-        return { data: response.data, error: null }
-      } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Unable to verify user profile with backend'
-        setAuthError(message)
-        setUser(null)
-        currentUserIdRef.current = null
-        // Clear broken or expired session so unlinked/expired accounts cannot linger
-        if (supabase) {
-          await supabase.auth.signOut().catch(() => {})
-        }
-        setSession(null)
-        return { data: null, error: message }
-      } finally {
-        activeProfileFetch.current = null
-      }
-    })()
-
-    activeProfileFetch.current = promise
-    return promise
-  }, [])
+  const [snapshot, setSnapshot] = useState<AuthStateSnapshot>({
+    session: null,
+    user: null,
+    loading: isSupabaseConfigured,
+    authError: null,
+  })
+  const controllerRef = useRef<ReturnType<typeof createAuthLifecycleController> | null>(null)
 
   useEffect(() => {
-    syncTokenProvider()
-
     const client = supabase
     if (!client) {
-      setLoading(false)
-      return () => {
-        setApiTokenProvider(null)
-      }
+      setSnapshot({ session: null, user: null, loading: false, authError: null })
+      setApiTokenProvider(null)
+      return
     }
 
-    let mounted = true
+    const controller = createAuthLifecycleController({
+      getSession: () => client.auth.getSession(),
+      refreshSession: () => client.auth.refreshSession(),
+      signOutLocal: () => client.auth.signOut(),
+      fetchMe: async (accessToken) => {
+        const res = await api.auth.me(accessToken)
+        return res.data
+      },
+      apiLogout: async (accessToken) => {
+        const res = await api.auth.logout(accessToken)
+        return res.data
+      },
+      onStateChange: (next) => setSnapshot(next),
+    })
 
-    const initialize = async () => {
-      try {
-        const {
-          data: { session: initialSession },
-          error,
-        } = await client.auth.getSession()
+    controllerRef.current = controller
+    setApiTokenProvider(controller.getToken)
 
-        if (!mounted) return
+    void controller.initialize()
 
-        if (error) {
-          setAuthError(error.message)
-          setSession(null)
-          setUser(null)
-          return
-        }
-
-        setSession(initialSession)
-        if (initialSession) {
-          await fetchTrustedProfile()
-        } else {
-          setUser(null)
-          currentUserIdRef.current = null
-        }
-      } finally {
-        if (mounted) setLoading(false)
-      }
-    }
-
-    void initialize()
-
+    // Strictly synchronous callback: never awaits Supabase Auth or API calls inside onAuthStateChange
     const {
       data: { subscription },
-    } = client.auth.onAuthStateChange(async (event, nextSession) => {
-      if (!mounted) return
-
-      setSession(nextSession)
-
-      if (event === 'SIGNED_OUT' || !nextSession) {
-        setUser(null)
-        currentUserIdRef.current = null
-        setLoading(false)
-        return
-      }
-
-      if (
-        event === 'SIGNED_IN' ||
-        event === 'USER_UPDATED' ||
-        (event === 'TOKEN_REFRESHED' && currentUserIdRef.current !== nextSession.user.id)
-      ) {
-        if (currentUserIdRef.current !== nextSession.user.id) {
-          setLoading(true)
-          await fetchTrustedProfile()
-          if (mounted) setLoading(false)
-        }
-      }
+    } = client.auth.onAuthStateChange((event, nextSession) => {
+      controller.handleAuthStateChange(event, nextSession)
     })
 
     return () => {
-      mounted = false
       subscription.unsubscribe()
+      controller.destroy()
+      controllerRef.current = null
       setApiTokenProvider(null)
     }
-  }, [fetchTrustedProfile, syncTokenProvider])
+  }, [])
 
-  const login = useCallback(
-    async (email: string, password: string): Promise<AuthMeData> => {
-      if (!supabase) {
-        throw new Error(
-          'Supabase authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.',
-        )
-      }
-
-      setAuthError(null)
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password })
-
-      if (error || !data.session) {
-        const message = error?.message || 'Invalid email or password'
-        setAuthError(message)
-        throw new Error(message)
-      }
-
-      setSession(data.session)
-      const result = await fetchTrustedProfile()
-      if (!result.data) {
-        throw new Error(
-          result.error ||
-            'Signed in to Auth, but backend profile verification failed. Ensure your profile is active and linked.',
-        )
-      }
-      return result.data
-    },
-    [fetchTrustedProfile],
-  )
-
-  const logout = useCallback(async () => {
-    try {
-      if (session) {
-        await api.auth.logout().catch(() => {})
-      }
-    } finally {
-      if (supabase) {
-        await supabase.auth.signOut().catch(() => {})
-      }
-      setSession(null)
-      setUser(null)
-      currentUserIdRef.current = null
-      setAuthError(null)
+  const login = useCallback(async (email: string, password: string): Promise<AuthMeData> => {
+    const client = supabase
+    const controller = controllerRef.current
+    if (!client || !controller) {
+      throw new Error(
+        'Supabase authentication is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.',
+      )
     }
-  }, [session])
 
-  const clearAuthError = useCallback(() => setAuthError(null), [])
+    setSnapshot((prev) => ({ ...prev, authError: null }))
+    const { data, error } = await client.auth.signInWithPassword({ email, password })
+
+    if (error || !data.session) {
+      const message = error?.message || 'Invalid email or password'
+      setSnapshot((prev) => ({ ...prev, authError: message }))
+      throw new Error(message)
+    }
+
+    const result = await controller.completeSignIn(data.session)
+    if (!result.data) {
+      throw new Error(
+        result.error ||
+          'Signed in to Auth, but backend profile verification failed. Ensure your profile is active and linked.',
+      )
+    }
+    return result.data
+  }, [])
+
+  const logout = useCallback(async (): Promise<LogoutResult> => {
+    const controller = controllerRef.current
+    if (!controller) {
+      setSnapshot({ session: null, user: null, loading: false, authError: null })
+      return {
+        localStateCleared: true,
+        supabaseSignOutSuccess: true,
+        remoteRevoked: false,
+        warning: null,
+      }
+    }
+    return controller.logout()
+  }, [])
+
+  const clearAuthError = useCallback(() => {
+    setSnapshot((prev) => ({ ...prev, authError: null }))
+  }, [])
 
   const refreshProfile = useCallback(async () => {
-    if (!session) return
-    setLoading(true)
-    await fetchTrustedProfile()
-    setLoading(false)
-  }, [fetchTrustedProfile, session])
+    const controller = controllerRef.current
+    const currentSession = controller?.getState().session as MinimalSession | null
+    if (!controller || !currentSession) return
+    setSnapshot((prev) => ({ ...prev, loading: true }))
+    await controller.verifySessionProfile(currentSession)
+  }, [])
 
   return (
     <AuthContext.Provider
       value={{
-        session,
-        user,
-        loading,
-        authError,
+        session: snapshot.session as Session | null,
+        user: snapshot.user,
+        loading: snapshot.loading,
+        authError: snapshot.authError,
         isConfigured: isSupabaseConfigured,
-        isAuthenticated: Boolean(session && user),
+        isAuthenticated: Boolean(snapshot.session && snapshot.user),
         login,
         logout,
         clearAuthError,

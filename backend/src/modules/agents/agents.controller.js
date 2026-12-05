@@ -1,4 +1,5 @@
 import * as agentsService from './agents.service.js'
+import { getAgentAssistantQueue } from './assistant.service.js'
 
 export async function list(req, res, next) {
   try {
@@ -49,6 +50,51 @@ export async function assignmentHistory(req, res, next) {
   try {
     const result = await agentsService.getAssignmentHistory(req.db, req.auth, req.query)
     res.status(200).json(result)
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function myDashboard(req, res, next) {
+  try {
+    const data = await agentsService.getAgentDashboard(req.db, req.auth)
+    res.status(200).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function updateMyAvailability(req, res, next) {
+  try {
+    const data = await agentsService.updateAgentAvailability(req.db, req.auth, req.body)
+    res.status(200).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function myNotifications(req, res, next) {
+  try {
+    const data = await agentsService.getAgentNotifications(req.db, req.auth)
+    res.status(200).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function myAssistant(req, res, next) {
+  try {
+    const data = await getAgentAssistantQueue(req.db, req.auth)
+    res.status(200).json({ success: true, data })
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function myVoiceNotes(req, res, next) {
+  try {
+    const data = await agentsService.getAgentVoiceNotes(req.db, req.auth)
+    res.status(200).json({ success: true, data })
   } catch (err) {
     next(err)
   }

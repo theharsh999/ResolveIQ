@@ -13,10 +13,31 @@ const GRIEVANCE_CATEGORIES = [
   'other',
 ]
 const GRIEVANCE_STATUSES = ['open', 'investigating', 'resolved', 'rejected']
+const PROTECTED_GRIEVANCE_CREATE_FIELDS = [
+  'id',
+  'organization_id',
+  'borrower_id',
+  'raised_by',
+  'status',
+  'resolution_notes',
+  'resolved_by',
+  'resolved_at',
+]
 
 export async function createGrievance(db, auth, payload) {
+  for (const protectedField of PROTECTED_GRIEVANCE_CREATE_FIELDS) {
+    if (payload[protectedField] !== undefined) {
+      throw new AppError(`Protected field ${protectedField} cannot be supplied`, 400)
+    }
+  }
+
   const caseRow = await assertCaseAccess(db, auth, payload.case_id)
   assertEnum(payload.category, GRIEVANCE_CATEGORIES, 'category')
+
+  const description = typeof payload.description === 'string' ? payload.description.trim() : ''
+  if (description.length < 10) {
+    throw new AppError('Grievance description must be at least 10 characters', 400)
+  }
 
   const { data, error } = await db
     .from('grievances')
@@ -26,7 +47,7 @@ export async function createGrievance(db, auth, payload) {
       borrower_id: caseRow.borrower_id,
       raised_by: auth.userId,
       category: payload.category,
-      description: payload.description,
+      description,
       status: 'open',
     })
     .select('*')
@@ -51,6 +72,22 @@ export async function createGrievance(db, auth, payload) {
 export async function listGrievances(db, auth, query) {
   const pagination = parsePagination(query)
 
+  if (query.caseId) {
+    await assertCaseAccess(db, auth, query.caseId)
+  }
+
+  let assignedCaseIds = null
+  if (auth.role === 'agent' && !query.caseId) {
+    const { data: assignedCases, error: caseErr } = await db
+      .from('recovery_cases')
+      .select('id')
+      .eq('organization_id', auth.organizationId)
+      .eq('assigned_agent_id', auth.agentId)
+    if (caseErr) handleDbError(caseErr, 'Failed to verify agent case scope')
+    assignedCaseIds = (assignedCases || []).map((c) => c.id)
+    if (assignedCaseIds.length === 0) return paginatedResponse([], 0, pagination)
+  }
+
   let builder = db
     .from('grievances')
     .select('*', { count: 'exact' })
@@ -61,6 +98,8 @@ export async function listGrievances(db, auth, query) {
   if (auth.role === 'borrower') {
     if (!auth.borrowerId) return paginatedResponse([], 0, pagination)
     builder = builder.eq('borrower_id', auth.borrowerId)
+  } else if (assignedCaseIds) {
+    builder = builder.in('case_id', assignedCaseIds)
   }
   if (query.status) builder = builder.eq('status', query.status)
   if (query.caseId) builder = builder.eq('case_id', query.caseId)

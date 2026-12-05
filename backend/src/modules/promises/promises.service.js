@@ -5,10 +5,38 @@ import { recordAuditLog } from '../../utils/audit.js'
 import { assertCaseAccess } from '../cases/cases.service.js'
 
 const PROMISE_STATUSES = ['active', 'fulfilled', 'missed', 'cancelled']
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/
 
 export async function createPromiseForCase(db, auth, caseId, payload) {
   const caseRow = await assertCaseAccess(db, auth, caseId)
+  if (['resolved', 'closed'].includes(caseRow.case_status)) {
+    throw new AppError('Cannot record a promise-to-pay on a resolved or closed case', 400)
+  }
   const amount = assertPositiveNumber(payload.promised_amount, 'promised_amount')
+  if (Number(caseRow.outstanding_amount || 0) > 0 && amount > Number(caseRow.outstanding_amount)) {
+    throw new AppError('Promised amount cannot exceed the current outstanding balance', 400)
+  }
+  if (!DATE_REGEX.test(String(payload.promised_date || '')) || Number.isNaN(new Date(payload.promised_date).getTime())) {
+    throw new AppError('promised_date must be a valid YYYY-MM-DD date', 400)
+  }
+  const todayIso = new Date().toISOString().slice(0, 10)
+  if (payload.promised_date < todayIso) {
+    throw new AppError('promised_date cannot be in the past', 400)
+  }
+
+  const { data: existingActive, error: activeErr } = await db
+    .from('promise_to_pay')
+    .select('id')
+    .eq('case_id', caseRow.id)
+    .eq('organization_id', auth.organizationId)
+    .eq('status', 'active')
+    .limit(1)
+    .maybeSingle()
+
+  if (activeErr) handleDbError(activeErr, 'Failed to verify existing active promises')
+  if (existingActive) {
+    throw new AppError('An active promise-to-pay already exists for this case', 409)
+  }
 
   const { data, error } = await db
     .from('promise_to_pay')

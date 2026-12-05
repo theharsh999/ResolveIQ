@@ -11,6 +11,22 @@ const PAYMENT_METHODS = ['upi', 'card', 'netbanking', 'cash', 'bank_transfer', '
 export async function listPayments(db, auth, query) {
   const pagination = parsePagination(query)
 
+  if (query.caseId) {
+    await assertCaseAccess(db, auth, query.caseId)
+  }
+
+  let assignedCaseIds = null
+  if (auth.role === 'agent' && !query.caseId) {
+    const { data: assignedCases, error: caseErr } = await db
+      .from('recovery_cases')
+      .select('id')
+      .eq('organization_id', auth.organizationId)
+      .eq('assigned_agent_id', auth.agentId)
+    if (caseErr) handleDbError(caseErr, 'Failed to verify agent case scope')
+    assignedCaseIds = (assignedCases || []).map((c) => c.id)
+    if (assignedCaseIds.length === 0) return paginatedResponse([], 0, pagination)
+  }
+
   let builder = db
     .from('payments')
     .select('*', { count: 'exact' })
@@ -21,6 +37,8 @@ export async function listPayments(db, auth, query) {
   if (auth.role === 'borrower') {
     if (!auth.borrowerId) return paginatedResponse([], 0, pagination)
     builder = builder.eq('borrower_id', auth.borrowerId)
+  } else if (assignedCaseIds) {
+    builder = builder.in('case_id', assignedCaseIds)
   }
   if (query.status) builder = builder.eq('payment_status', query.status)
   if (query.caseId) builder = builder.eq('case_id', query.caseId)
@@ -59,6 +77,9 @@ export async function initiatePayment(db, auth, payload) {
 
   if (['resolved', 'closed'].includes(caseRow.case_status)) {
     throw new AppError('Cannot initiate payment for a resolved or closed case', 400)
+  }
+  if (Number(caseRow.outstanding_amount || 0) > 0 && amount > Number(caseRow.outstanding_amount)) {
+    throw new AppError('Payment amount cannot exceed the current outstanding balance', 400)
   }
 
   const transactionReference = `PAY-INIT-${crypto.randomUUID().slice(0, 12).toUpperCase()}`

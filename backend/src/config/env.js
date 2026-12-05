@@ -6,9 +6,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 dotenv.config({ path: path.resolve(__dirname, '../../.env') })
 
 const parseOrigins = (value) =>
-  (value || 'http://localhost:8443,http://localhost:5173')
+  (value || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:8443,http://localhost:5173'))
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean)
 
 export const env = {

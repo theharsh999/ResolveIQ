@@ -26,6 +26,28 @@ export async function createInteraction(db, auth, caseId, payload) {
   assertEnum(payload.interaction_type, INTERACTION_TYPES, 'interaction_type')
   assertEnum(payload.channel, CHANNELS, 'channel')
 
+  if (payload.next_followup_at !== undefined && payload.next_followup_at !== null && payload.next_followup_at !== '') {
+    const parsedFollowup = new Date(payload.next_followup_at)
+    if (Number.isNaN(parsedFollowup.getTime())) {
+      throw new AppError('next_followup_at must be a valid date/time', 400)
+    }
+  }
+
+  let gpsLatitude = null
+  let gpsLongitude = null
+  if (payload.gps_latitude !== undefined && payload.gps_latitude !== null && payload.gps_latitude !== '') {
+    gpsLatitude = Number(payload.gps_latitude)
+    if (!Number.isFinite(gpsLatitude) || gpsLatitude < -90 || gpsLatitude > 90) {
+      throw new AppError('gps_latitude must be between -90 and 90', 400)
+    }
+  }
+  if (payload.gps_longitude !== undefined && payload.gps_longitude !== null && payload.gps_longitude !== '') {
+    gpsLongitude = Number(payload.gps_longitude)
+    if (!Number.isFinite(gpsLongitude) || gpsLongitude < -180 || gpsLongitude > 180) {
+      throw new AppError('gps_longitude must be between -180 and 180', 400)
+    }
+  }
+
   const { data, error } = await db
     .from('case_interactions')
     .insert({
@@ -36,8 +58,8 @@ export async function createInteraction(db, auth, caseId, payload) {
       channel: payload.channel,
       outcome: payload.outcome || null,
       notes: payload.notes || null,
-      gps_latitude: payload.gps_latitude ?? null,
-      gps_longitude: payload.gps_longitude ?? null,
+      gps_latitude: gpsLatitude,
+      gps_longitude: gpsLongitude,
       interaction_at: payload.interaction_at || new Date().toISOString(),
     })
     .select('*')
@@ -49,11 +71,13 @@ export async function createInteraction(db, auth, caseId, payload) {
   if (payload.next_followup_at) {
     caseUpdates.next_followup_at = payload.next_followup_at
   }
-  await db
+  const { error: caseUpdateErr } = await db
     .from('recovery_cases')
     .update(caseUpdates)
     .eq('id', caseRow.id)
     .eq('organization_id', auth.organizationId)
+
+  if (caseUpdateErr) handleDbError(caseUpdateErr, 'Failed to update case follow-up metadata')
 
   await recordAuditLog({
     dbClient: db,

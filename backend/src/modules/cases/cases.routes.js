@@ -11,6 +11,9 @@ router.use(requireAuth)
 
 router.get('/', casesController.list)
 router.get('/:id', validateUuidParam('id'), casesController.getById)
+router.get('/:id/details', validateUuidParam('id'), casesController.getDetails)
+router.get('/:id/assistant', validateUuidParam('id'), casesController.assistant)
+router.get('/:id/voice-notes', validateUuidParam('id'), casesController.voiceNotes)
 router.post(
   '/',
   requireRole('admin', 'manager'),

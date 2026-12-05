@@ -8,6 +8,16 @@ const router = Router()
 router.use(requireAuth)
 
 router.get('/', requireRole('admin', 'manager', 'agent'), agentsController.list)
+router.get('/me/dashboard', requireRole('agent'), agentsController.myDashboard)
+router.patch(
+  '/me/availability',
+  requireRole('agent'),
+  requireBodyFields(['availability_status']),
+  agentsController.updateMyAvailability,
+)
+router.get('/me/notifications', requireRole('agent'), agentsController.myNotifications)
+router.get('/me/assistant', requireRole('agent'), agentsController.myAssistant)
+router.get('/me/voice-notes', requireRole('agent'), agentsController.myVoiceNotes)
 router.get('/:id', validateUuidParam('id'), requireRole('admin', 'manager', 'agent'), agentsController.getById)
 router.get('/:id/cases', validateUuidParam('id'), requireRole('admin', 'manager', 'agent'), agentsController.cases)
 

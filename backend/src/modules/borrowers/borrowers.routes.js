@@ -8,7 +8,11 @@ const router = Router()
 router.use(requireAuth)
 
 router.get('/', borrowersController.list)
+router.get('/me/dashboard', requireRole('borrower'), borrowersController.myDashboard)
+router.get('/me/notifications', requireRole('borrower'), borrowersController.myNotifications)
+router.patch('/me/profile', requireRole('borrower'), borrowersController.updateMyProfile)
 router.get('/:id', validateUuidParam('id'), borrowersController.getById)
+router.get('/:id/details', validateUuidParam('id'), borrowersController.getDetails)
 router.post(
   '/',
   requireRole('admin', 'manager'),

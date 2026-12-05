@@ -3,11 +3,16 @@ import { assertEnum } from '../../middleware/validate.js'
 import { handleDbError } from '../../services/dbService.js'
 import { recordAuditLog } from '../../utils/audit.js'
 import { paginatedResponse, parsePagination } from '../../utils/pagination.js'
+import { assertCaseAccess } from '../cases/cases.service.js'
 
 const ALERT_REVIEW_STATUSES = ['in_review', 'resolved', 'dismissed']
 
 export async function listComplianceAlerts(db, auth, query) {
   const pagination = parsePagination(query)
+
+  if (query.caseId) {
+    await assertCaseAccess(db, auth, query.caseId)
+  }
 
   let builder = db
     .from('compliance_alerts')
@@ -19,6 +24,7 @@ export async function listComplianceAlerts(db, auth, query) {
   if (auth.role === 'agent') {
     builder = builder.eq('agent_id', auth.agentId)
   }
+  if (query.caseId) builder = builder.eq('case_id', query.caseId)
   if (query.status) builder = builder.eq('status', query.status)
   if (query.severity) builder = builder.eq('severity', query.severity)
 

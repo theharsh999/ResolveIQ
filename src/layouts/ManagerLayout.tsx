@@ -130,18 +130,27 @@ export function ManagerLayout() {
   const [menu, setMenu] = useState('')
   const [search, setSearch] = useState('')
 
-  const selected: RecoveryCase | undefined = id ? rows.find((c) => c.id === id) : undefined
-  const isCaseRoute = Boolean(id)
+  const selected: RecoveryCase | undefined = undefined
+  const isCaseRoute = location.pathname.startsWith('/manager/cases/') && Boolean(id)
+  const isBorrowerDetailRoute = location.pathname.startsWith('/manager/borrowers/') && Boolean(id)
   const currentMeta = routeMeta[location.pathname]
-  const viewLabel = isCaseRoute ? 'Recovery Cases' : currentMeta?.label || 'Dashboard'
+  const viewLabel = isCaseRoute
+    ? 'Recovery Cases'
+    : isBorrowerDetailRoute
+      ? 'Borrowers'
+      : currentMeta?.label || 'Dashboard'
   const isDashboard = location.pathname === '/manager/overview' && !isCaseRoute
 
-  const title =
-    selected?.name ||
-    (isCaseRoute ? `Case ${id}` : currentMeta?.title || currentMeta?.label || 'ResolveIQ')
-  const subtitle = selected
-    ? `${selected.id} · ${selected.city} · Assigned to ${selected.agent}`
-    : currentMeta?.subtitle || 'ResolveIQ · Smarter Recovery. Fairer Resolution.'
+  const title = isCaseRoute
+    ? 'Case Details'
+    : isBorrowerDetailRoute
+      ? 'Borrower Profile'
+      : currentMeta?.title || currentMeta?.label || 'ResolveIQ'
+  const subtitle = isCaseRoute
+    ? 'Review recovery balances, timeline interactions, promises, payments, and workflow actions.'
+    : isBorrowerDetailRoute
+      ? 'Review borrower contact information, linked cases, payments, promises, and history.'
+      : currentMeta?.subtitle || 'ResolveIQ · Smarter Recovery. Fairer Resolution.'
 
   const goTo = (path: string) => {
     navigate(path)
@@ -202,7 +211,8 @@ export function ManagerLayout() {
               {links.map(([name, path, Icon]) => {
                 const active =
                   location.pathname === path ||
-                  (path === '/manager/cases' && isCaseRoute)
+                  (path === '/manager/cases' && isCaseRoute) ||
+                  (path === '/manager/borrowers' && isBorrowerDetailRoute)
                 return (
                   <button
                     key={name}
@@ -386,13 +396,26 @@ export function ManagerLayout() {
               <ChevronLeft size={16} /> Back to Recovery Cases
             </button>
           )}
+          {isBorrowerDetailRoute && (
+            <button className={button} onClick={() => goTo('/manager/borrowers')}>
+              <ChevronLeft size={16} /> Back to Borrowers
+            </button>
+          )}
 
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
               <div className="mb-2 flex items-center gap-2">
                 <span className="size-2 rounded-full bg-[#0d9488]" />
                 <span className="text-xs font-bold uppercase tracking-[.12em] text-[#08776b]">
-                  {isCaseRoute ? 'Borrower case' : 'Demo workspace'}
+                  {isCaseRoute
+                    ? 'Borrower case'
+                    : isBorrowerDetailRoute
+                      ? 'Borrower profile'
+                      : isDashboard ||
+                          location.pathname === '/manager/borrowers' ||
+                          location.pathname === '/manager/cases'
+                        ? 'Live workspace'
+                        : 'Demo workspace'}
                 </span>
               </div>
               <h1 className="text-[27px] leading-tight font-bold tracking-[-.035em] sm:text-[30px]">
