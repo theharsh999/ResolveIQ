@@ -4,6 +4,11 @@
 
 ResolveIQ is a full-stack loan recovery and borrower resolution platform that connects **Recovery Managers**, **Recovery Agents**, and **Borrowers** on a single auditable system backed by Express.js, Supabase Authentication, and PostgreSQL Row Level Security (RLS). Instead of pushing generic, script-driven collection reminders, ResolveIQ combines borrower-context-aware deterministic rules, compliance safeguards, transparent payment-request tracking, promise-to-pay accountability, and self-service grievance resolution.
 
+### Live Deployment
+- **Frontend (Vercel):** https://resolve-iq-wine.vercel.app
+- **Backend API (Render):** https://resolveiq-9yfn.onrender.com
+- **API Health Check:** https://resolveiq-9yfn.onrender.com/api/health
+
 ---
 
 ## Table of Contents
