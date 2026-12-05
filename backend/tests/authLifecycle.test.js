@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createAuthLifecycleController } from '../../src/hooks/authLifecycle.ts'
+import { createAuthLifecycleController } from '../../frontend/src/hooks/authLifecycle.ts'
 import { logoutSession } from '../src/modules/auth/auth.service.js'
 
 const makeProfile = (id, role = 'manager') => ({

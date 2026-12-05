@@ -1,5 +1,5 @@
 {
-  "name": "figma-make-app",
+  "name": "resolveiq-frontend",
   "private": true,
   "version": "1.0.0",
   "type": "module",
@@ -7,9 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "format": "oxfmt",
-    "backend:dev": "npm --prefix backend run dev",
-    "backend:start": "npm --prefix backend run start"
+    "format": "oxfmt"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
